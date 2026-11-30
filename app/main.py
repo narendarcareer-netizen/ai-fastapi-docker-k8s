@@ -105,6 +105,19 @@ class PredictResponse(BaseModel):
 class BatchPredictRequest(BaseModel):
     texts: list[str] = Field(..., min_length=1, max_length=100)
 
+    @field_validator("texts")
+    @classmethod
+    def items_must_be_valid(cls, values: list[str]) -> list[str]:
+        # Same per-item rules as single /predict (non-blank, 2000-char
+        # cap). Validating here keeps the handler free of manual checks
+        # and gives clients one consistent 422 shape.
+        for value in values:
+            if not value.strip():
+                raise ValueError("batch items must not be empty")
+            if len(value) > 2000:
+                raise ValueError("batch items must be at most 2000 characters")
+        return values
+
 
 class BatchPredictResponse(BaseModel):
     results: list[PredictResponse]
@@ -188,8 +201,6 @@ def predict_batch(req: BatchPredictRequest):
         raise HTTPException(status_code=503, detail="model not loaded")
     results = []
     for text in req.texts:
-        if not text.strip():
-            raise HTTPException(status_code=422, detail="batch items must not be empty")
         started = time.perf_counter()
         label, confidence = model.predict(text)
         latency = time.perf_counter() - started

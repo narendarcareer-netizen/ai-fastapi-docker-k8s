@@ -93,6 +93,19 @@ def test_predict_batch_rejects_too_many_items(client):
     assert r.status_code == 422
 
 
+def test_predict_batch_rejects_oversized_item(client):
+    # Per-item cap matches single /predict (2000 chars); without it a
+    # batch could smuggle in texts the single endpoint would reject.
+    r = client.post("/predict/batch", json={"texts": ["Great quality", "great " * 400]})
+    assert r.status_code == 422
+
+
+def test_predict_batch_accepts_max_items(client):
+    r = client.post("/predict/batch", json={"texts": ["Great quality, very happy"] * 100})
+    assert r.status_code == 200
+    assert len(r.json()["results"]) == 100
+
+
 def test_predict_rejects_oversized_text(client):
     r = client.post("/predict", json={"text": "great " * 400})
     assert r.status_code == 422
