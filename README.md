@@ -31,7 +31,7 @@ resource limits, autoscaling, and a non-root container.
 | `POST /predict/batch` | Up to 100 texts in one call |
 | `POST /predict/explain` | Like `/predict`, plus the top tokens that drove the decision |
 | `GET /model/info` | Model metadata: version, labels, training stats, vocabulary size |
-| `GET /metrics` | Prometheus exposition: request counts, predict latency histogram, predictions by label (`predictions_total`) |
+| `GET /metrics` | Prometheus exposition: request counts, predict latency + confidence histograms, predictions by label (`predictions_total`) |
 
 The model is a scikit-learn TF-IDF + logistic-regression classifier trained
 at startup on a small embedded dataset. It is deliberately CPU-only with no
@@ -89,7 +89,7 @@ scales 2 → 5 replicas at 70% average CPU.
 
 ```bash
 pytest -q
-# 21 passed
+# 24 passed
 ```
 
 ## Troubleshooting
@@ -103,7 +103,7 @@ pytest -q
 
 ## Verified on this build
 
-- `pytest`: 21/21 pass (health, readiness, prediction, batch + edge cases, explain, model info, version, request-id, metrics incl. per-label prediction counts).
+- `pytest`: 24/24 pass (health, readiness, prediction, batch + edge cases, explain, model info, version, request-id, metrics incl. per-label prediction counts and confidence histogram).
 - Live smoke test: server booted, `/predict` returned the expected labels, `/metrics` exposed counters.
 - K8s manifests: YAML-validated. `docker build` / `kubectl apply` were **not**
   run in this environment (no Docker or cluster here) — run them on your own
