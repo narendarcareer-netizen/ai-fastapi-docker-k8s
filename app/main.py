@@ -40,6 +40,10 @@ PREDICT_LATENCY = Histogram(
 PREDICTIONS_TOTAL = Counter(
     "predictions_total", "Predictions served, by predicted label", ["label"]
 )
+PREDICT_CONFIDENCE = Histogram(
+    "predict_confidence", "Prediction confidence by label", ["label"],
+    buckets=(0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0),
+)
 
 
 @asynccontextmanager
@@ -169,6 +173,7 @@ def predict(req: PredictRequest):
     latency = time.perf_counter() - started
     PREDICT_LATENCY.observe(latency)
     PREDICTIONS_TOTAL.labels(label=label).inc()
+    PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
     return PredictResponse(
         label=label,
         confidence=round(confidence, 4),
@@ -190,6 +195,7 @@ def predict_batch(req: BatchPredictRequest):
         latency = time.perf_counter() - started
         PREDICT_LATENCY.observe(latency)
         PREDICTIONS_TOTAL.labels(label=label).inc()
+        PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
         results.append(
             PredictResponse(
                 label=label,
@@ -208,6 +214,7 @@ def predict_explain(req: PredictRequest):
         raise HTTPException(status_code=503, detail="model not loaded")
     label, confidence, tokens = model.explain(req.text)
     PREDICTIONS_TOTAL.labels(label=label).inc()
+    PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
     return ExplainResponse(
         label=label,
         confidence=round(confidence, 4),

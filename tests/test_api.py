@@ -123,6 +123,22 @@ def test_predictions_total_counts_by_label(client):
     assert count("negative") == before_neg + 1
 
 
+def test_predict_confidence_histogram_counts(client):
+    # A falling mean confidence is the second drift signal after label
+    # share: same labels, weaker certainty, means inputs are drifting
+    # away from the training distribution.
+    def count(label: str) -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(f'predict_confidence_count{{label="{label}"}}'):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    before = count("positive")
+    client.post("/predict", json={"text": "I love this product, it works perfectly"})
+    assert count("positive") == before + 1
+    assert "predict_confidence_bucket" in client.get("/metrics").text
+
+
 def test_explain_returns_top_tokens(client):
     r = client.post(
         "/predict/explain",
