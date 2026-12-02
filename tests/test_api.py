@@ -152,6 +152,37 @@ def test_predict_confidence_histogram_counts(client):
     assert "predict_confidence_bucket" in client.get("/metrics").text
 
 
+def test_batch_size_histogram_tracks_items(client):
+    def value(suffix: str) -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(f"predict_batch_size_{suffix} "):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    before_count, before_sum = value("count"), value("sum")
+    client.post(
+        "/predict/batch",
+        json={"texts": ["Great quality", "Worst purchase ever", "Works like a charm"]},
+    )
+    assert value("count") == before_count + 1
+    assert value("sum") == before_sum + 3
+
+
+def test_explain_observes_predict_latency(client):
+    # /predict and /predict/batch observe predict_latency_seconds;
+    # /predict/explain must too, or explain traffic is invisible in
+    # latency dashboards.
+    def count() -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith("predict_latency_seconds_count "):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    before = count()
+    client.post("/predict/explain", json={"text": "I love this product"})
+    assert count() == before + 1
+
+
 def test_explain_returns_top_tokens(client):
     r = client.post(
         "/predict/explain",

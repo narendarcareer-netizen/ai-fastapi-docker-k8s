@@ -44,6 +44,10 @@ PREDICT_CONFIDENCE = Histogram(
     "predict_confidence", "Prediction confidence by label", ["label"],
     buckets=(0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 0.99, 1.0),
 )
+PREDICT_BATCH_SIZE = Histogram(
+    "predict_batch_size", "Items per /predict/batch request",
+    buckets=(1, 2, 5, 10, 25, 50, 100),
+)
 
 
 @asynccontextmanager
@@ -199,6 +203,7 @@ def predict(req: PredictRequest):
 def predict_batch(req: BatchPredictRequest):
     if not model.ready:
         raise HTTPException(status_code=503, detail="model not loaded")
+    PREDICT_BATCH_SIZE.observe(len(req.texts))
     results = []
     for text in req.texts:
         started = time.perf_counter()
@@ -223,7 +228,9 @@ def predict_explain(req: PredictRequest):
     """Like /predict, plus the tokens that drove the decision."""
     if not model.ready:
         raise HTTPException(status_code=503, detail="model not loaded")
+    started = time.perf_counter()
     label, confidence, tokens = model.explain(req.text)
+    PREDICT_LATENCY.observe(time.perf_counter() - started)
     PREDICTIONS_TOTAL.labels(label=label).inc()
     PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
     return ExplainResponse(
