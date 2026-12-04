@@ -17,6 +17,14 @@ def test_root_reports_model(client):
     assert r.json()["model_ready"] is True
 
 
+def test_root_lists_version_endpoint(client):
+    # Clients discover the rollout-check endpoint from the root list;
+    # /version exists but was missing from it.
+    endpoints = client.get("/").json()["endpoints"]
+    assert "/version" in endpoints
+    assert "/metrics" in endpoints
+
+
 def test_version_reports_service_and_model(client):
     r = client.get("/version")
     assert r.status_code == 200
@@ -168,6 +176,23 @@ def test_batch_size_histogram_tracks_items(client):
     assert value("sum") == before_sum + 3
 
 
+def test_text_length_histogram_tracks_inputs(client):
+    # Input-length distribution is the third drift signal (after label
+    # share and confidence): much longer/shorter texts than training
+    # means the input population changed.
+    def value(suffix: str) -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(f"predict_text_length_chars_{suffix} "):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    before_count, before_sum = value("count"), value("sum")
+    client.post("/predict", json={"text": "Works like a charm"})  # 18 chars
+    client.post("/predict/batch", json={"texts": ["Great quality", "Worst purchase ever"]})
+    assert value("count") == before_count + 3
+    assert value("sum") == before_sum + 18 + 13 + 19
+
+
 def test_explain_observes_predict_latency(client):
     # /predict and /predict/batch observe predict_latency_seconds;
     # /predict/explain must too, or explain traffic is invisible in
@@ -193,6 +218,17 @@ def test_explain_returns_top_tokens(client):
     assert body["label"] == "positive"
     assert body["top_tokens"], "expected at least one contributing token"
     assert all(t["contribution"] > 0 for t in body["top_tokens"])
+
+
+def test_explain_reports_latency_like_predict(client):
+    # /predict returns latency_ms; /predict/explain must too, so
+    # clients can compare the two paths without extra instrumentation.
+    r = client.post(
+        "/predict/explain",
+        json={"text": "I love this product, it works perfectly"},
+    )
+    assert r.status_code == 200
+    assert r.json()["latency_ms"] >= 0
 
 
 def test_explain_negative_tokens(client):

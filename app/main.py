@@ -48,6 +48,10 @@ PREDICT_BATCH_SIZE = Histogram(
     "predict_batch_size", "Items per /predict/batch request",
     buckets=(1, 2, 5, 10, 25, 50, 100),
 )
+PREDICT_TEXT_LENGTH = Histogram(
+    "predict_text_length_chars", "Input text length in characters, per prediction",
+    buckets=(10, 25, 50, 100, 250, 500, 1000, 2000),
+)
 
 
 @asynccontextmanager
@@ -132,6 +136,7 @@ class ExplainResponse(BaseModel):
     confidence: float
     top_tokens: list[dict]
     model_version: str
+    latency_ms: float
 
 
 class ModelInfoResponse(BaseModel):
@@ -150,7 +155,7 @@ def root():
         "service": "ai-inference-service",
         "model": MODEL_VERSION,
         "model_ready": model.ready,
-        "endpoints": ["/health", "/ready", "/model/info", "/predict", "/predict/batch", "/predict/explain", "/metrics"],
+        "endpoints": ["/health", "/ready", "/version", "/model/info", "/predict", "/predict/batch", "/predict/explain", "/metrics"],
     }
 
 
@@ -189,6 +194,7 @@ def predict(req: PredictRequest):
     label, confidence = model.predict(req.text)
     latency = time.perf_counter() - started
     PREDICT_LATENCY.observe(latency)
+    PREDICT_TEXT_LENGTH.observe(len(req.text))
     PREDICTIONS_TOTAL.labels(label=label).inc()
     PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
     return PredictResponse(
@@ -210,6 +216,7 @@ def predict_batch(req: BatchPredictRequest):
         label, confidence = model.predict(text)
         latency = time.perf_counter() - started
         PREDICT_LATENCY.observe(latency)
+        PREDICT_TEXT_LENGTH.observe(len(text))
         PREDICTIONS_TOTAL.labels(label=label).inc()
         PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
         results.append(
@@ -230,7 +237,9 @@ def predict_explain(req: PredictRequest):
         raise HTTPException(status_code=503, detail="model not loaded")
     started = time.perf_counter()
     label, confidence, tokens = model.explain(req.text)
-    PREDICT_LATENCY.observe(time.perf_counter() - started)
+    latency = time.perf_counter() - started
+    PREDICT_LATENCY.observe(latency)
+    PREDICT_TEXT_LENGTH.observe(len(req.text))
     PREDICTIONS_TOTAL.labels(label=label).inc()
     PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
     return ExplainResponse(
@@ -238,6 +247,7 @@ def predict_explain(req: PredictRequest):
         confidence=round(confidence, 4),
         top_tokens=tokens,
         model_version=MODEL_VERSION,
+        latency_ms=round(latency * 1000, 2),
     )
 
 
