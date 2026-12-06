@@ -14,7 +14,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import PlainTextResponse
-from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field, field_validator
 
 from app.model import MODEL_VERSION, SentimentModel
@@ -52,11 +52,15 @@ PREDICT_TEXT_LENGTH = Histogram(
     "predict_text_length_chars", "Input text length in characters, per prediction",
     buckets=(10, 25, 50, 100, 250, 500, 1000, 2000),
 )
+MODEL_READY = Gauge(
+    "model_ready", "1 when the model is loaded and predictions will succeed, else 0"
+)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     model.load()
+    MODEL_READY.set(1 if model.ready else 0)
     yield
 
 
@@ -76,9 +80,15 @@ async def request_context(request: Request, call_next):
     response = await call_next(request)
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
+    # Label by route template, not raw path: a 404 scan (or any
+    # client inventing URLs) would otherwise mint a new Prometheus
+    # series per path and blow up cardinality. Unmatched requests
+    # collapse into one "unmatched" series.
+    route = request.scope.get("route")
+    endpoint = route.path if route is not None else "unmatched"
     REQUEST_COUNT.labels(
         method=request.method,
-        endpoint=request.url.path,
+        endpoint=endpoint,
         status=str(response.status_code),
     ).inc()
     logger.info(
@@ -263,4 +273,7 @@ def model_info():
 
 @app.get("/metrics")
 def metrics():
+    # Refresh at scrape time so the gauge can never drift from the
+    # actual model state (e.g. if load() is ever retried at runtime).
+    MODEL_READY.set(1 if model.ready else 0)
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)

@@ -261,3 +261,20 @@ def test_request_id_header_present(client):
 def test_request_id_echoed_when_provided(client):
     r = client.get("/health", headers={"X-Request-ID": "test-123"})
     assert r.headers["X-Request-ID"] == "test-123"
+
+
+def test_model_ready_gauge_reports_loaded(client):
+    # Dashboards/alerts should see model load state in /metrics
+    # without having to scrape the /ready endpoint.
+    text = client.get("/metrics").text
+    assert "model_ready 1.0" in text
+
+
+def test_http_requests_total_uses_route_template_not_raw_path(client):
+    # Raw paths as label values let any 404 scan mint unbounded
+    # Prometheus series; unmatched paths must collapse to "unmatched".
+    assert client.get("/definitely-not-a-route-xyz").status_code == 404
+    text = client.get("/metrics").text
+    assert 'endpoint="/definitely-not-a-route-xyz"' not in text
+    assert 'endpoint="unmatched"' in text
+    assert 'endpoint="/health"' in text  # real routes keep their template
