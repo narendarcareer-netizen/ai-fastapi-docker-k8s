@@ -33,6 +33,11 @@ _started_at = time.time()
 REQUEST_COUNT = Counter(
     "http_requests_total", "Total HTTP requests", ["method", "endpoint", "status"]
 )
+HTTP_DURATION = Histogram(
+    "http_request_duration_seconds", "HTTP request duration in seconds",
+    ["endpoint"],
+    buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5),
+)
 PREDICT_LATENCY = Histogram(
     "predict_latency_seconds", "Latency of /predict in seconds",
     buckets=(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0),
@@ -91,6 +96,12 @@ async def request_context(request: Request, call_next):
         endpoint=endpoint,
         status=str(response.status_code),
     ).inc()
+    # General per-route latency (complements predict_latency_seconds,
+    # which only covers inference): the RED duration signal for
+    # dashboards and the same alerts the other portfolio services use.
+    HTTP_DURATION.labels(endpoint=endpoint).observe(
+        (time.perf_counter() - started)
+    )
     logger.info(
         "request_id=%s method=%s path=%s status=%s latency_ms=%s",
         request_id, request.method, request.url.path,

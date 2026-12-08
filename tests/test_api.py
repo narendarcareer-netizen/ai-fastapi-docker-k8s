@@ -278,3 +278,23 @@ def test_http_requests_total_uses_route_template_not_raw_path(client):
     assert 'endpoint="/definitely-not-a-route-xyz"' not in text
     assert 'endpoint="unmatched"' in text
     assert 'endpoint="/health"' in text  # real routes keep their template
+
+
+def test_http_duration_histogram_uses_route_template(client):
+    # The general RED duration signal: one series per route template,
+    # with unmatched requests collapsing like the counter.
+    def count(endpoint: str) -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(
+                f'http_request_duration_seconds_count{{endpoint="{endpoint}"}}'
+            ):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    before_health = count("/health")
+    client.get("/health")
+    assert count("/health") == before_health + 1
+    before_unmatched = count("unmatched")
+    client.get("/another-made-up-path-xyz")
+    assert count("unmatched") == before_unmatched + 1
+    assert "http_request_duration_seconds_bucket" in client.get("/metrics").text
