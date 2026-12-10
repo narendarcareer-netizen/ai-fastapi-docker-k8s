@@ -13,7 +13,7 @@ import uuid
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field, field_validator
 
@@ -59,6 +59,11 @@ PREDICT_TEXT_LENGTH = Histogram(
 )
 MODEL_READY = Gauge(
     "model_ready", "1 when the model is loaded and predictions will succeed, else 0"
+)
+PREDICT_ERRORS = Counter(
+    "predict_errors_total",
+    "Prediction requests rejected before inference, by endpoint",
+    ["endpoint"],
 )
 
 
@@ -208,9 +213,11 @@ def ready():
 
 
 @app.post("/predict", response_model=PredictResponse)
-def predict(req: PredictRequest):
+def predict(req: PredictRequest, response: Response):
     if not model.ready:
+        PREDICT_ERRORS.labels(endpoint="/predict").inc()
         raise HTTPException(status_code=503, detail="model not loaded")
+    response.headers["X-Model-Version"] = MODEL_VERSION
     started = time.perf_counter()
     label, confidence = model.predict(req.text)
     latency = time.perf_counter() - started
@@ -227,9 +234,11 @@ def predict(req: PredictRequest):
 
 
 @app.post("/predict/batch", response_model=BatchPredictResponse)
-def predict_batch(req: BatchPredictRequest):
+def predict_batch(req: BatchPredictRequest, response: Response):
     if not model.ready:
+        PREDICT_ERRORS.labels(endpoint="/predict/batch").inc()
         raise HTTPException(status_code=503, detail="model not loaded")
+    response.headers["X-Model-Version"] = MODEL_VERSION
     PREDICT_BATCH_SIZE.observe(len(req.texts))
     results = []
     for text in req.texts:
@@ -252,10 +261,12 @@ def predict_batch(req: BatchPredictRequest):
 
 
 @app.post("/predict/explain", response_model=ExplainResponse)
-def predict_explain(req: PredictRequest):
+def predict_explain(req: PredictRequest, response: Response):
     """Like /predict, plus the tokens that drove the decision."""
     if not model.ready:
+        PREDICT_ERRORS.labels(endpoint="/predict/explain").inc()
         raise HTTPException(status_code=503, detail="model not loaded")
+    response.headers["X-Model-Version"] = MODEL_VERSION
     started = time.perf_counter()
     label, confidence, tokens = model.explain(req.text)
     latency = time.perf_counter() - started

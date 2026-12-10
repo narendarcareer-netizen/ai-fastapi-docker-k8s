@@ -263,6 +263,50 @@ def test_request_id_echoed_when_provided(client):
     assert r.headers["X-Request-ID"] == "test-123"
 
 
+def test_predict_endpoints_echo_model_version_header(client):
+    # Clients and rollout checks should not have to parse the body to
+    # learn which model served a prediction — same header shape the
+    # production-ai-platform gateway uses for its serving version.
+    for path, payload in [
+        ("/predict", {"text": "I love this product"}),
+        ("/predict/batch", {"texts": ["I love this product"]}),
+        ("/predict/explain", {"text": "I love this product"}),
+    ]:
+        r = client.post(path, json=payload)
+        assert r.status_code == 200
+        assert r.headers["X-Model-Version"] == "sentiment-tfidf-lr-v1"
+
+
+def test_predict_errors_total_counts_model_not_ready(client):
+    # A 503 because the model is not loaded must show up in metrics,
+    # or a failed rollout looks like zero traffic instead of errors.
+    # ready is a property over the pipeline, so unload by clearing it
+    # (and restore it — the client fixture is module-scoped).
+    import app.main as main_module
+
+    def errors(endpoint: str) -> float:
+        for line in client.get("/metrics").text.splitlines():
+            if line.startswith(f'predict_errors_total{{endpoint="{endpoint}"}}'):
+                return float(line.rsplit(" ", 1)[1])
+        return 0.0
+
+    pipeline = main_module.model._pipeline
+    try:
+        main_module.model._pipeline = None
+        assert client.get("/ready").status_code == 503
+        before = {
+            e: errors(e)
+            for e in ("/predict", "/predict/batch", "/predict/explain")
+        }
+        assert client.post("/predict", json={"text": "hi"}).status_code == 503
+        assert client.post("/predict/batch", json={"texts": ["hi"]}).status_code == 503
+        assert client.post("/predict/explain", json={"text": "hi"}).status_code == 503
+        for endpoint, value in before.items():
+            assert errors(endpoint) == value + 1
+    finally:
+        main_module.model._pipeline = pipeline
+
+
 def test_model_ready_gauge_reports_loaded(client):
     # Dashboards/alerts should see model load state in /metrics
     # without having to scrape the /ready endpoint.

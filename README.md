@@ -89,7 +89,7 @@ scales 2 → 5 replicas at 70% average CPU.
 
 ```bash
 pytest -q
-# 32 passed
+# 34 passed
 ```
 
 ## Troubleshooting
@@ -103,7 +103,7 @@ pytest -q
 
 ## Verified on this build
 
-- `pytest`: 32/32 pass (health, readiness, prediction, batch + edge cases, explain incl. latency parity, model info, version, request-id, metrics incl. per-label prediction counts, confidence histogram, input-length histogram, and per-route HTTP duration histogram with unmatched collapse).
+- `pytest`: 34/34 pass (health, readiness, prediction, batch + edge cases, explain incl. latency parity, model info, version, request-id, metrics incl. per-label prediction counts, confidence histogram, input-length histogram, and per-route HTTP duration histogram with unmatched collapse; predict endpoints echo `X-Model-Version`, and model-not-ready 503s are counted in `predict_errors_total`).
 - Live smoke test: server booted, `/predict` returned the expected labels, `/metrics` exposed counters.
 - K8s manifests: YAML-validated. `docker build` / `kubectl apply` were **not**
   run in this environment (no Docker or cluster here) — run them on your own
