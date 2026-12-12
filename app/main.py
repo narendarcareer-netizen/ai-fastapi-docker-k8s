@@ -60,6 +60,9 @@ PREDICT_TEXT_LENGTH = Histogram(
 MODEL_READY = Gauge(
     "model_ready", "1 when the model is loaded and predictions will succeed, else 0"
 )
+INFLIGHT_REQUESTS = Gauge(
+    "inflight_requests", "Requests currently being served"
+)
 PREDICT_ERRORS = Counter(
     "predict_errors_total",
     "Prediction requests rejected before inference, by endpoint",
@@ -87,7 +90,14 @@ async def request_context(request: Request, call_next):
     """Attach a request id, count the request, and log one line per call."""
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
     started = time.perf_counter()
-    response = await call_next(request)
+    # Saturation signal: latency alone cannot distinguish "slow model"
+    # from "too many concurrent callers" — in-flight depth can. The
+    # finally-block guarantees no leaked increments on handler errors.
+    INFLIGHT_REQUESTS.inc()
+    try:
+        response = await call_next(request)
+    finally:
+        INFLIGHT_REQUESTS.dec()
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
     # Label by route template, not raw path: a 404 scan (or any
@@ -155,6 +165,11 @@ class BatchPredictRequest(BaseModel):
 
 class BatchPredictResponse(BaseModel):
     results: list[PredictResponse]
+    # Batch-level summary so clients do not have to re-derive it from
+    # per-item latencies: how many items were scored and the wall-clock
+    # cost of the whole batch (the number a caller's timeout cares about).
+    count: int
+    total_latency_ms: float
 
 
 class ExplainResponse(BaseModel):
@@ -240,6 +255,7 @@ def predict_batch(req: BatchPredictRequest, response: Response):
         raise HTTPException(status_code=503, detail="model not loaded")
     response.headers["X-Model-Version"] = MODEL_VERSION
     PREDICT_BATCH_SIZE.observe(len(req.texts))
+    batch_started = time.perf_counter()
     results = []
     for text in req.texts:
         started = time.perf_counter()
@@ -257,7 +273,11 @@ def predict_batch(req: BatchPredictRequest, response: Response):
                 latency_ms=round(latency * 1000, 2),
             )
         )
-    return BatchPredictResponse(results=results)
+    return BatchPredictResponse(
+        results=results,
+        count=len(results),
+        total_latency_ms=round((time.perf_counter() - batch_started) * 1000, 2),
+    )
 
 
 @app.post("/predict/explain", response_model=ExplainResponse)

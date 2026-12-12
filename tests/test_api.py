@@ -342,3 +342,36 @@ def test_http_duration_histogram_uses_route_template(client):
     client.get("/another-made-up-path-xyz")
     assert count("unmatched") == before_unmatched + 1
     assert "http_request_duration_seconds_bucket" in client.get("/metrics").text
+
+
+def test_inflight_gauge_returns_to_zero(client):
+    # Saturation signal with no leaked increments: during the scrape
+    # the only in-flight request is the scrape itself (gauge 1.0),
+    # and once it completes the finally-block has brought it to 0.
+    from app.main import INFLIGHT_REQUESTS
+
+    client.post("/predict", json={"text": "Works like a charm"})
+    text = client.get("/metrics").text
+    for line in text.splitlines():
+        if line.startswith("inflight_requests "):
+            assert float(line.rsplit(" ", 1)[1]) == 1.0
+            break
+    else:
+        raise AssertionError("inflight_requests series missing from /metrics")
+    assert INFLIGHT_REQUESTS._value.get() == 0.0
+
+
+def test_batch_response_reports_count_and_total_latency(client):
+    # Batch summary fields: count matches the items scored and the
+    # total covers at least the sum of per-item inference time.
+    r = client.post(
+        "/predict/batch",
+        json={"texts": ["Great quality", "Worst purchase ever", "Works like a charm"]},
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] == 3 == len(body["results"])
+    assert body["total_latency_ms"] >= 0
+    assert body["total_latency_ms"] + 1.0 >= sum(
+        item["latency_ms"] for item in body["results"]
+    )
