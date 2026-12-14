@@ -96,6 +96,26 @@ async def request_context(request: Request, call_next):
     INFLIGHT_REQUESTS.inc()
     try:
         response = await call_next(request)
+    except Exception:
+        # Unhandled handler error: record it as a 500 here, then
+        # re-raise so Starlette's ServerErrorMiddleware still builds
+        # the response. Without this branch the code below would hit
+        # an unbound `response`, masking the real exception with a
+        # NameError and leaving the 500 invisible in metrics — exactly
+        # the failures dashboards most need to see.
+        route = request.scope.get("route")
+        endpoint = route.path if route is not None else "unmatched"
+        REQUEST_COUNT.labels(
+            method=request.method, endpoint=endpoint, status="500"
+        ).inc()
+        HTTP_DURATION.labels(endpoint=endpoint).observe(
+            time.perf_counter() - started
+        )
+        logger.exception(
+            "request_id=%s method=%s path=%s unhandled handler error",
+            request_id, request.method, request.url.path,
+        )
+        raise
     finally:
         INFLIGHT_REQUESTS.dec()
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
@@ -166,9 +186,11 @@ class BatchPredictRequest(BaseModel):
 class BatchPredictResponse(BaseModel):
     results: list[PredictResponse]
     # Batch-level summary so clients do not have to re-derive it from
-    # per-item latencies: how many items were scored and the wall-clock
-    # cost of the whole batch (the number a caller's timeout cares about).
+    # per-item results: how many items were scored, the label mix, and
+    # the wall-clock cost of the whole batch (the number a caller's
+    # timeout cares about).
     count: int
+    label_counts: dict[str, int]
     total_latency_ms: float
 
 
@@ -273,9 +295,15 @@ def predict_batch(req: BatchPredictRequest, response: Response):
                 latency_ms=round(latency * 1000, 2),
             )
         )
+    label_counts: dict[str, int] = {}
+    for item in results:
+        label_counts[item.label] = label_counts.get(item.label, 0) + 1
     return BatchPredictResponse(
         results=results,
         count=len(results),
+        # Sorted keys: deterministic output shape for clients diffing
+        # or snapshotting responses.
+        label_counts=dict(sorted(label_counts.items())),
         total_latency_ms=round((time.perf_counter() - batch_started) * 1000, 2),
     )
 

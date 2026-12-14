@@ -28,7 +28,7 @@ resource limits, autoscaling, and a non-root container.
 | `GET /health` | Liveness probe — process is up |
 | `GET /ready` | Readiness probe — model loaded, predictions will succeed |
 | `POST /predict` | `{text}` → `{label, confidence, model_version, latency_ms}` |
-| `POST /predict/batch` | Up to 100 texts in one call; response adds `count` + `total_latency_ms` batch summary |
+| `POST /predict/batch` | Up to 100 texts in one call; response adds `count` + `label_counts` + `total_latency_ms` batch summary |
 | `POST /predict/explain` | Like `/predict` (incl. `latency_ms`), plus the top tokens that drove the decision |
 | `GET /model/info` | Model metadata: version, labels, training stats, vocabulary size |
 | `GET /metrics` | Prometheus exposition: request counts, predict latency + confidence histograms, predictions by label (`predictions_total`), batch-size histogram (`predict_batch_size`), input-length histogram (`predict_text_length_chars`), model load gauge (`model_ready`), in-flight gauge (`inflight_requests`) |
@@ -89,7 +89,7 @@ scales 2 → 5 replicas at 70% average CPU.
 
 ```bash
 pytest -q
-# 36 passed
+# 37 passed
 ```
 
 ## Troubleshooting
@@ -103,7 +103,7 @@ pytest -q
 
 ## Verified on this build
 
-- `pytest`: 36/36 pass (health, readiness, prediction, batch + edge cases incl. `count`/`total_latency_ms` summary, explain incl. latency parity, model info, version, request-id, metrics incl. per-label prediction counts, confidence histogram, input-length histogram, per-route HTTP duration histogram with unmatched collapse, and the `inflight_requests` saturation gauge returning to zero; predict endpoints echo `X-Model-Version`, and model-not-ready 503s are counted in `predict_errors_total`).
+- `pytest`: 37/37 pass (health, readiness, prediction, batch + edge cases incl. `count`/`label_counts`/`total_latency_ms` summary, explain incl. latency parity, model info, version, request-id, metrics incl. per-label prediction counts, confidence histogram, input-length histogram, per-route HTTP duration histogram with unmatched collapse, unhandled handler errors counted as 500s, and the `inflight_requests` saturation gauge returning to zero; predict endpoints echo `X-Model-Version`, and model-not-ready 503s are counted in `predict_errors_total`).
 - Live smoke test: server booted, `/predict` returned the expected labels, `/metrics` exposed counters.
 - K8s manifests: YAML-validated. `docker build` / `kubectl apply` were **not**
   run in this environment (no Docker or cluster here) — run them on your own

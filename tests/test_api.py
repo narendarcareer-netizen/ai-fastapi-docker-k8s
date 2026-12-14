@@ -361,6 +361,40 @@ def test_inflight_gauge_returns_to_zero(client):
     assert INFLIGHT_REQUESTS._value.get() == 0.0
 
 
+def test_unhandled_handler_error_is_counted_as_500(monkeypatch):
+    # Regression: an unhandled exception in a handler must be recorded
+    # as a 500 in http_requests_total / the duration histogram, the
+    # in-flight gauge must return to 0, and the client still gets a
+    # 500 (not a NameError masking the real failure).
+    from prometheus_client import REGISTRY
+
+    from app.main import INFLIGHT_REQUESTS, model
+
+    def boom(text):
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(model, "predict", boom)
+    labels = {"method": "POST", "endpoint": "/predict", "status": "500"}
+    before = REGISTRY.get_sample_value("http_requests_total", labels) or 0.0
+    duration_before = (
+        REGISTRY.get_sample_value(
+            "http_request_duration_seconds_count", {"endpoint": "/predict"}
+        )
+        or 0.0
+    )
+    with TestClient(app, raise_server_exceptions=False) as c:
+        r = c.post("/predict", json={"text": "anything"})
+    assert r.status_code == 500
+    assert REGISTRY.get_sample_value("http_requests_total", labels) == before + 1
+    assert (
+        REGISTRY.get_sample_value(
+            "http_request_duration_seconds_count", {"endpoint": "/predict"}
+        )
+        == duration_before + 1
+    )
+    assert INFLIGHT_REQUESTS._value.get() == 0.0
+
+
 def test_batch_response_reports_count_and_total_latency(client):
     # Batch summary fields: count matches the items scored and the
     # total covers at least the sum of per-item inference time.
@@ -371,6 +405,13 @@ def test_batch_response_reports_count_and_total_latency(client):
     assert r.status_code == 200
     body = r.json()
     assert body["count"] == 3 == len(body["results"])
+    # label_counts is the tally of the per-item labels, so a caller
+    # can read the batch's label mix without walking results.
+    tallied: dict[str, int] = {}
+    for item in body["results"]:
+        tallied[item["label"]] = tallied.get(item["label"], 0) + 1
+    assert body["label_counts"] == tallied
+    assert sum(body["label_counts"].values()) == body["count"]
     assert body["total_latency_ms"] >= 0
     assert body["total_latency_ms"] + 1.0 >= sum(
         item["latency_ms"] for item in body["results"]
