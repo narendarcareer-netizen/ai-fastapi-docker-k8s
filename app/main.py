@@ -1,10 +1,4 @@
-"""Containerized AI inference service.
-
-A FastAPI app serving a small sentiment model, built to demonstrate the
-operational surface of an AI service: health/readiness probes, structured
-JSON errors, request metrics in Prometheus format, and graceful behaviour
-when the model is not yet loaded.
-"""
+"""Sentiment inference service: FastAPI app + Prometheus metrics."""
 from __future__ import annotations
 
 import logging
@@ -90,19 +84,13 @@ async def request_context(request: Request, call_next):
     """Attach a request id, count the request, and log one line per call."""
     request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
     started = time.perf_counter()
-    # Saturation signal: latency alone cannot distinguish "slow model"
-    # from "too many concurrent callers" — in-flight depth can. The
-    # finally-block guarantees no leaked increments on handler errors.
+    # in-flight depth separates "slow model" from "too many callers"
     INFLIGHT_REQUESTS.inc()
     try:
         response = await call_next(request)
     except Exception:
-        # Unhandled handler error: record it as a 500 here, then
-        # re-raise so Starlette's ServerErrorMiddleware still builds
-        # the response. Without this branch the code below would hit
-        # an unbound `response`, masking the real exception with a
-        # NameError and leaving the 500 invisible in metrics — exactly
-        # the failures dashboards most need to see.
+        # record the 500, then re-raise so Starlette builds the response;
+        # falling through would hit an unbound `response` below
         route = request.scope.get("route")
         endpoint = route.path if route is not None else "unmatched"
         REQUEST_COUNT.labels(
@@ -120,10 +108,8 @@ async def request_context(request: Request, call_next):
         INFLIGHT_REQUESTS.dec()
     latency_ms = round((time.perf_counter() - started) * 1000, 2)
     response.headers["X-Request-ID"] = request_id
-    # Label by route template, not raw path: a 404 scan (or any
-    # client inventing URLs) would otherwise mint a new Prometheus
-    # series per path and blow up cardinality. Unmatched requests
-    # collapse into one "unmatched" series.
+    # label by route template, not raw path — raw paths blow up
+    # Prometheus cardinality; unmatched requests collapse to one series
     route = request.scope.get("route")
     endpoint = route.path if route is not None else "unmatched"
     REQUEST_COUNT.labels(
@@ -131,9 +117,7 @@ async def request_context(request: Request, call_next):
         endpoint=endpoint,
         status=str(response.status_code),
     ).inc()
-    # General per-route latency (complements predict_latency_seconds,
-    # which only covers inference): the RED duration signal for
-    # dashboards and the same alerts the other portfolio services use.
+    # per-route latency for every endpoint, not just inference
     HTTP_DURATION.labels(endpoint=endpoint).observe(
         (time.perf_counter() - started)
     )
@@ -151,9 +135,7 @@ class PredictRequest(BaseModel):
     @field_validator("text")
     @classmethod
     def text_must_not_be_blank(cls, value: str) -> str:
-        # min_length=1 alone lets whitespace-only strings through, which
-        # the model then "classifies" from an empty feature vector.
-        # /predict/batch already rejects blank items — match it here.
+        # min_length=1 alone lets whitespace-only strings through
         if not value.strip():
             raise ValueError("text must not be blank")
         return value
@@ -172,9 +154,7 @@ class BatchPredictRequest(BaseModel):
     @field_validator("texts")
     @classmethod
     def items_must_be_valid(cls, values: list[str]) -> list[str]:
-        # Same per-item rules as single /predict (non-blank, 2000-char
-        # cap). Validating here keeps the handler free of manual checks
-        # and gives clients one consistent 422 shape.
+        # same per-item rules as single /predict
         for value in values:
             if not value.strip():
                 raise ValueError("batch items must not be empty")
@@ -185,10 +165,7 @@ class BatchPredictRequest(BaseModel):
 
 class BatchPredictResponse(BaseModel):
     results: list[PredictResponse]
-    # Batch-level summary so clients do not have to re-derive it from
-    # per-item results: how many items were scored, the label mix, and
-    # the wall-clock cost of the whole batch (the number a caller's
-    # timeout cares about).
+    # summary so callers don't have to tally the results themselves
     count: int
     label_counts: dict[str, int]
     total_latency_ms: float
@@ -224,8 +201,7 @@ def root():
 
 @app.get("/version")
 def version():
-    """Build/version identity for rollout checks: which service build
-    and which model this pod is actually running, plus uptime."""
+    """Service/model version + uptime, for rollout checks."""
     return {
         "service": "ai-inference-service",
         "service_version": SERVICE_VERSION,
@@ -301,8 +277,7 @@ def predict_batch(req: BatchPredictRequest, response: Response):
     return BatchPredictResponse(
         results=results,
         count=len(results),
-        # Sorted keys: deterministic output shape for clients diffing
-        # or snapshotting responses.
+        # sorted keys keep the output shape deterministic
         label_counts=dict(sorted(label_counts.items())),
         total_latency_ms=round((time.perf_counter() - batch_started) * 1000, 2),
     )
@@ -333,17 +308,12 @@ def predict_explain(req: PredictRequest, response: Response):
 
 @app.get("/model/info", response_model=ModelInfoResponse)
 def model_info():
-    """Model metadata: version, labels, training stats, vocabulary size.
-
-    Useful for debugging which model a pod is actually serving and for
-    smoke checks after a rollout — no prediction required.
-    """
+    """Model metadata: version, labels, training stats, vocabulary size."""
     return ModelInfoResponse(**model.info())
 
 
 @app.get("/metrics")
 def metrics():
-    # Refresh at scrape time so the gauge can never drift from the
-    # actual model state (e.g. if load() is ever retried at runtime).
+    # refresh at scrape time so the gauge can't drift from model state
     MODEL_READY.set(1 if model.ready else 0)
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)

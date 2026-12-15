@@ -1,45 +1,22 @@
-# AI Inference Service — Containerized AI Application
+# ai-fastapi-docker-k8s
 
-A FastAPI service that serves a small sentiment-classification model,
-packaged with Docker and deployable to Kubernetes. Week 1 of a 5-project
-AI Infrastructure portfolio: the point is the **operational surface** of an
-AI service, not the model — health/readiness probes, Prometheus metrics,
-resource limits, autoscaling, and a non-root container.
+A small sentiment-analysis API built with FastAPI, packaged in Docker, with
+Kubernetes manifests to run it. I built this as the first project in a series
+where I'm learning the infrastructure side of ML services, so the model itself
+is deliberately boring — what I actually wanted to practice was everything
+around it: health probes, metrics, resource limits, autoscaling, and running
+the container as a non-root user.
 
-```
-                 ┌──────────────────────────────┐
-  client ──────► │  FastAPI (uvicorn, :8000)    │
-                 │  /predict  /predict/batch    │
-                 │  /health   /ready  /metrics  │
-                 │  TF-IDF + logistic regression│
-                 └──────────────┬───────────────┘
-                                │  scrape
-                 ┌──────────────▼───────────────┐
-                 │  Prometheus → Grafana (wk 4) │
-                 └──────────────────────────────┘
-```
+The model is TF-IDF + logistic regression from scikit-learn, trained at
+startup on 36 short example sentences hardcoded in `app/model.py`. It labels
+text as `positive` or `negative` with a confidence score. Nobody should use
+this classifier for anything real. It exists so the service has something to
+serve, and `app/model.py` is the one file you'd swap out for a real model
+artifact — the API layer never imports sklearn directly.
 
-## What it does
+## Running it
 
-| Endpoint | Purpose |
-|---|---|
-| `GET /` | Service info + model version |
-| `GET /version` | Service + model version and uptime (rollout checks) |
-| `GET /health` | Liveness probe — process is up |
-| `GET /ready` | Readiness probe — model loaded, predictions will succeed |
-| `POST /predict` | `{text}` → `{label, confidence, model_version, latency_ms}` |
-| `POST /predict/batch` | Up to 100 texts in one call; response adds `count` + `label_counts` + `total_latency_ms` batch summary |
-| `POST /predict/explain` | Like `/predict` (incl. `latency_ms`), plus the top tokens that drove the decision |
-| `GET /model/info` | Model metadata: version, labels, training stats, vocabulary size |
-| `GET /metrics` | Prometheus exposition: request counts, predict latency + confidence histograms, predictions by label (`predictions_total`), batch-size histogram (`predict_batch_size`), input-length histogram (`predict_text_length_chars`), model load gauge (`model_ready`), in-flight gauge (`inflight_requests`) |
-
-The model is a scikit-learn TF-IDF + logistic-regression classifier trained
-at startup on a small embedded dataset. It is deliberately CPU-only with no
-download — `app/model.py` is the seam where a real model artifact (Hugging
-Face transformer, ONNX export, registry pull) slots in without touching the
-API layer.
-
-## Run it locally
+Locally, without Docker:
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate
@@ -47,22 +24,26 @@ pip install -r requirements.txt
 uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+Then poke at it:
+
 ```bash
 curl -s localhost:8000/health
 curl -s -X POST localhost:8000/predict -H 'Content-Type: application/json' \
   -d '{"text": "I love this product, it works perfectly"}'
 # {"label":"positive","confidence":0.8079,"model_version":"sentiment-tfidf-lr-v1","latency_ms":1.62}
-curl -s -X POST localhost:8000/predict/explain -H 'Content-Type: application/json' \
-  -d '{"text": "I love this product, it works perfectly"}'
-# {"label":"positive","confidence":0.8079,"top_tokens":[{"token":"works","contribution":0.2321},...],"model_version":"sentiment-tfidf-lr-v1"}
 curl -s localhost:8000/metrics | grep http_requests_total
 ```
 
-Every response carries an `X-Request-ID` header (echoed back if you send
-one), and each request is logged with its id, status, and latency — handy
-when tracing a call through `kubectl logs`.
+The endpoints are `/predict` for one text, `/predict/batch` for up to 100 at
+once, and `/predict/explain`, which also returns the tokens that pushed the
+score toward the label it picked. Inputs are capped at 2000 characters and
+blank text gets a 422. There's also `/health` (process is up), `/ready`
+(model loaded), `/version`, `/model/info`, and `/metrics` in Prometheus
+format. Every response carries an `X-Request-ID` header — send your own and
+it echoes back — and predict responses include `X-Model-Version`, which is
+handy during a rollout when you want to know which pod answered.
 
-## Run it with Docker
+With Docker:
 
 ```bash
 docker build -t ai-fastapi-docker-k8s:latest .
@@ -70,7 +51,11 @@ docker run --rm -p 8000:8000 ai-fastapi-docker-k8s:latest
 # or: docker compose up --build
 ```
 
-## Deploy it to Kubernetes (kind / minikube)
+The image is `python:3.12-slim`, runs as uid 10001, and has a healthcheck
+that hits `/health` every 30 seconds.
+
+On Kubernetes (I used kind commands here; minikube works the same way apart
+from the image-load step):
 
 ```bash
 kind create cluster --name ai-infra
@@ -81,35 +66,52 @@ kubectl port-forward svc/ai-inference 8080:80
 curl -s localhost:8080/health
 ```
 
-The Deployment runs 2 replicas with CPU/memory requests and limits,
-liveness + readiness probes, and a non-root security context. The HPA
-scales 2 → 5 replicas at 70% average CPU.
+The Deployment runs 2 replicas with requests of 250m CPU / 256Mi memory and
+limits of 500m / 512Mi, liveness and readiness probes wired to `/health` and
+`/ready`, and a non-root security context. The HPA scales between 2 and 5
+replicas at 70% average CPU — note it needs metrics-server in the cluster,
+otherwise the HPA just shows `<unknown>` for CPU. If a pod lands in
+CrashLoopBackOff, `kubectl logs` will usually tell you the image tag never
+made it into the cluster, i.e. the `kind load` step got skipped.
 
 ## Tests
 
 ```bash
 pytest -q
-# 37 passed
 ```
 
-## Troubleshooting
+37 tests, all passing. They cover the predict endpoints and their edge cases
+(blank text, oversized inputs, batch limits), the metrics output, the
+request-id header, and a couple of failure paths I cared about — for example,
+that an unhandled handler error still shows up as a 500 in the metrics
+instead of disappearing.
 
-| Symptom | Likely cause |
-|---|---|
-| `/ready` returns 503 | Model still training at startup — wait a second and retry; check logs |
-| `docker build` fails on `pip install` | No network in the build context, or an old pip — rebuild with `--no-cache` |
-| Pod stuck in `CrashLoopBackOff` | Read `kubectl logs` — usually the image tag isn't in the cluster (`kind load` step missed) |
-| HPA shows `<unknown>` CPU | metrics-server isn't installed in the cluster — `kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml` |
+## Where to look in the code
 
-## Verified on this build
+`app/main.py` is most of it. The interesting part is the middleware: it
+assigns the request id, counts requests by route template rather than raw
+path (raw paths would let any 404 scan create unbounded Prometheus series),
+tracks in-flight requests as a saturation signal, and makes sure handler
+exceptions get recorded as 500s before re-raising. The metrics go a bit
+beyond request counts — there's a confidence histogram and per-label
+prediction counts, which are cheap drift signals: if the label mix or the
+average confidence shifts suddenly, the input probably changed.
 
-- `pytest`: 37/37 pass (health, readiness, prediction, batch + edge cases incl. `count`/`label_counts`/`total_latency_ms` summary, explain incl. latency parity, model info, version, request-id, metrics incl. per-label prediction counts, confidence histogram, input-length histogram, per-route HTTP duration histogram with unmatched collapse, unhandled handler errors counted as 500s, and the `inflight_requests` saturation gauge returning to zero; predict endpoints echo `X-Model-Version`, and model-not-ready 503s are counted in `predict_errors_total`).
-- Live smoke test: server booted, `/predict` returned the expected labels, `/metrics` exposed counters.
-- K8s manifests: YAML-validated. `docker build` / `kubectl apply` were **not**
-  run in this environment (no Docker or cluster here) — run them on your own
-  machine with the commands above.
+`app/model.py` is the classifier. `explain()` multiplies TF-IDF values by the
+logistic-regression coefficients to rank tokens; that's the whole trick.
 
-## What's next (Week 2)
+`k8s/` has the Deployment, Service, and HPA. Nothing fancy.
 
-Provision the cluster this service runs on with Terraform: VPC, EKS,
-IAM roles — `aws-ai-infrastructure-terraform`.
+## Limits, honestly
+
+The training data is 36 sentences I wrote by hand, so the classifier is a
+toy. It retrains on every startup, which is fine at this size and would be
+silly with a real dataset — a real version would load a versioned artifact
+instead. There's no auth, no rate limiting, and uvicorn runs a single
+worker, so don't read production-readiness into the probes and metrics.
+
+One more thing worth stating plainly: I verified the tests and a local run
+on my dev VM, but that machine has no Docker or kubectl, so `docker build`
+and `kubectl apply` were not actually run there. The manifests are
+YAML-validated and the commands above are the standard ones, but if you hit
+a snag deploying it, that's why.

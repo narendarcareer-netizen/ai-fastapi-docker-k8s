@@ -1,9 +1,7 @@
 """Sentiment classifier: TF-IDF + logistic regression, trained at startup.
 
-Deliberately small and dependency-light so the service runs anywhere
-(CPU-only, no model download). In production this module is the seam where
-you swap in a real model artifact — a Hugging Face transformer, an ONNX
-export, or a model pulled from a registry — without touching the API layer.
+Kept tiny and CPU-only so the service runs anywhere. This module is the
+seam where a real model artifact would slot in.
 """
 from __future__ import annotations
 
@@ -16,8 +14,7 @@ from sklearn.pipeline import Pipeline
 MODEL_VERSION = "sentiment-tfidf-lr-v1"
 LABELS = ["negative", "positive"]
 
-# Embedded training set: short product-review style sentences.
-# Enough for a demo-grade classifier; not a production dataset.
+# 36 hand-written examples — enough for a demo, not a real dataset
 TRAINING_DATA = [
     ("I love this product, it works perfectly", "positive"),
     ("Absolutely fantastic, exceeded my expectations", "positive"),
@@ -109,9 +106,8 @@ class SentimentModel:
     def explain(self, text: str, top_k: int = 5) -> tuple[str, float, list[dict]]:
         """Predict, plus the tokens that pushed the score toward the label.
 
-        Contribution = TF-IDF value x logistic-regression coefficient,
-        sign-flipped when the predicted class is negative so a positive
-        contribution always means "evidence for the returned label".
+        Contribution = TF-IDF value x coefficient, sign-flipped for the
+        negative class so positive always means "evidence for the label".
         """
         if self._pipeline is None:
             raise RuntimeError("model not loaded")

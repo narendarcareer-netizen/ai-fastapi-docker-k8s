@@ -18,8 +18,7 @@ def test_root_reports_model(client):
 
 
 def test_root_lists_version_endpoint(client):
-    # Clients discover the rollout-check endpoint from the root list;
-    # /version exists but was missing from it.
+    # /version must be discoverable from the root endpoint list
     endpoints = client.get("/").json()["endpoints"]
     assert "/version" in endpoints
     assert "/metrics" in endpoints
@@ -102,8 +101,7 @@ def test_predict_batch_rejects_too_many_items(client):
 
 
 def test_predict_batch_rejects_oversized_item(client):
-    # Per-item cap matches single /predict (2000 chars); without it a
-    # batch could smuggle in texts the single endpoint would reject.
+    # per-item cap must match single /predict (2000 chars)
     r = client.post("/predict/batch", json={"texts": ["Great quality", "great " * 400]})
     assert r.status_code == 422
 
@@ -128,8 +126,7 @@ def test_metrics_exposes_prometheus_counters(client):
 
 
 def test_predictions_total_counts_by_label(client):
-    # Label distribution is the cheapest drift signal a classifier has:
-    # a sudden swing in positive/negative share means the input changed.
+    # label mix is a cheap drift signal — it has to be counted per label
     def count(label: str) -> float:
         for line in client.get("/metrics").text.splitlines():
             if line.startswith(f'predictions_total{{label="{label}"}}'):
@@ -145,9 +142,7 @@ def test_predictions_total_counts_by_label(client):
 
 
 def test_predict_confidence_histogram_counts(client):
-    # A falling mean confidence is the second drift signal after label
-    # share: same labels, weaker certainty, means inputs are drifting
-    # away from the training distribution.
+    # confidence is the second drift signal after label share
     def count(label: str) -> float:
         for line in client.get("/metrics").text.splitlines():
             if line.startswith(f'predict_confidence_count{{label="{label}"}}'):
@@ -177,9 +172,7 @@ def test_batch_size_histogram_tracks_items(client):
 
 
 def test_text_length_histogram_tracks_inputs(client):
-    # Input-length distribution is the third drift signal (after label
-    # share and confidence): much longer/shorter texts than training
-    # means the input population changed.
+    # input length is the third drift signal (after label share, confidence)
     def value(suffix: str) -> float:
         for line in client.get("/metrics").text.splitlines():
             if line.startswith(f"predict_text_length_chars_{suffix} "):
@@ -194,9 +187,7 @@ def test_text_length_histogram_tracks_inputs(client):
 
 
 def test_explain_observes_predict_latency(client):
-    # /predict and /predict/batch observe predict_latency_seconds;
-    # /predict/explain must too, or explain traffic is invisible in
-    # latency dashboards.
+    # explain must observe the same latency histogram as /predict
     def count() -> float:
         for line in client.get("/metrics").text.splitlines():
             if line.startswith("predict_latency_seconds_count "):
@@ -221,8 +212,7 @@ def test_explain_returns_top_tokens(client):
 
 
 def test_explain_reports_latency_like_predict(client):
-    # /predict returns latency_ms; /predict/explain must too, so
-    # clients can compare the two paths without extra instrumentation.
+    # explain returns latency_ms like /predict does
     r = client.post(
         "/predict/explain",
         json={"text": "I love this product, it works perfectly"},
@@ -264,9 +254,7 @@ def test_request_id_echoed_when_provided(client):
 
 
 def test_predict_endpoints_echo_model_version_header(client):
-    # Clients and rollout checks should not have to parse the body to
-    # learn which model served a prediction — same header shape the
-    # production-ai-platform gateway uses for its serving version.
+    # rollout checks shouldn't have to parse the body for the model version
     for path, payload in [
         ("/predict", {"text": "I love this product"}),
         ("/predict/batch", {"texts": ["I love this product"]}),
@@ -278,10 +266,9 @@ def test_predict_endpoints_echo_model_version_header(client):
 
 
 def test_predict_errors_total_counts_model_not_ready(client):
-    # A 503 because the model is not loaded must show up in metrics,
-    # or a failed rollout looks like zero traffic instead of errors.
-    # ready is a property over the pipeline, so unload by clearing it
-    # (and restore it — the client fixture is module-scoped).
+    # model-not-ready 503s must show up in metrics, not look like zero
+    # traffic. ready is a property over the pipeline, so unload by
+    # clearing it (and restore it — the fixture is module-scoped).
     import app.main as main_module
 
     def errors(endpoint: str) -> float:
@@ -308,15 +295,12 @@ def test_predict_errors_total_counts_model_not_ready(client):
 
 
 def test_model_ready_gauge_reports_loaded(client):
-    # Dashboards/alerts should see model load state in /metrics
-    # without having to scrape the /ready endpoint.
     text = client.get("/metrics").text
     assert "model_ready 1.0" in text
 
 
 def test_http_requests_total_uses_route_template_not_raw_path(client):
-    # Raw paths as label values let any 404 scan mint unbounded
-    # Prometheus series; unmatched paths must collapse to "unmatched".
+    # raw paths as label values would let a 404 scan mint unbounded series
     assert client.get("/definitely-not-a-route-xyz").status_code == 404
     text = client.get("/metrics").text
     assert 'endpoint="/definitely-not-a-route-xyz"' not in text
@@ -325,8 +309,7 @@ def test_http_requests_total_uses_route_template_not_raw_path(client):
 
 
 def test_http_duration_histogram_uses_route_template(client):
-    # The general RED duration signal: one series per route template,
-    # with unmatched requests collapsing like the counter.
+    # one duration series per route template, unmatched collapsed
     def count(endpoint: str) -> float:
         for line in client.get("/metrics").text.splitlines():
             if line.startswith(
@@ -345,9 +328,8 @@ def test_http_duration_histogram_uses_route_template(client):
 
 
 def test_inflight_gauge_returns_to_zero(client):
-    # Saturation signal with no leaked increments: during the scrape
-    # the only in-flight request is the scrape itself (gauge 1.0),
-    # and once it completes the finally-block has brought it to 0.
+    # during the scrape the only in-flight request is the scrape itself
+    # (gauge 1.0); afterwards the finally-block must bring it back to 0
     from app.main import INFLIGHT_REQUESTS
 
     client.post("/predict", json={"text": "Works like a charm"})
@@ -362,10 +344,8 @@ def test_inflight_gauge_returns_to_zero(client):
 
 
 def test_unhandled_handler_error_is_counted_as_500(monkeypatch):
-    # Regression: an unhandled exception in a handler must be recorded
-    # as a 500 in http_requests_total / the duration histogram, the
-    # in-flight gauge must return to 0, and the client still gets a
-    # 500 (not a NameError masking the real failure).
+    # regression: a handler exception must land in metrics as a 500,
+    # the gauge must return to 0, and the client still gets a 500
     from prometheus_client import REGISTRY
 
     from app.main import INFLIGHT_REQUESTS, model
@@ -396,8 +376,7 @@ def test_unhandled_handler_error_is_counted_as_500(monkeypatch):
 
 
 def test_batch_response_reports_count_and_total_latency(client):
-    # Batch summary fields: count matches the items scored and the
-    # total covers at least the sum of per-item inference time.
+    # count matches items scored; total covers the per-item times
     r = client.post(
         "/predict/batch",
         json={"texts": ["Great quality", "Worst purchase ever", "Works like a charm"]},
@@ -405,8 +384,7 @@ def test_batch_response_reports_count_and_total_latency(client):
     assert r.status_code == 200
     body = r.json()
     assert body["count"] == 3 == len(body["results"])
-    # label_counts is the tally of the per-item labels, so a caller
-    # can read the batch's label mix without walking results.
+    # label_counts must tally the per-item labels
     tallied: dict[str, int] = {}
     for item in body["results"]:
         tallied[item["label"]] = tallied.get(item["label"], 0) + 1
