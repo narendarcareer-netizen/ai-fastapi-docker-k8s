@@ -36,12 +36,15 @@ curl -s localhost:8000/metrics | grep http_requests_total
 
 The endpoints are `/predict` for one text, `/predict/batch` for up to 100 at
 once, and `/predict/explain`, which also returns the tokens that pushed the
-score toward the label it picked. Inputs are capped at 2000 characters and
-blank text gets a 422. There's also `/health` (process is up), `/ready`
-(model loaded), `/version`, `/model/info`, and `/metrics` in Prometheus
-format. Every response carries an `X-Request-ID` header — send your own and
-it echoes back — and predict responses include `X-Model-Version`, which is
-handy during a rollout when you want to know which pod answered.
+score toward the label it picked (`?top_k=` sets how many, 1–20, default 5).
+Inputs are capped at 2000 characters and blank text gets a 422. There's also
+`/health` (process is up), `/ready` (model loaded), `/version`,
+`/model/info`, and `/metrics` in Prometheus format. Every response carries an
+`X-Request-ID` header — send your own and it echoes back, as long as it looks
+like an id; a very long or punctuation-heavy value gets replaced with a
+generated one instead of landing in the logs. Predict responses also include
+`X-Model-Version`, which is handy during a rollout when you want to know
+which pod answered.
 
 With Docker:
 
@@ -80,11 +83,12 @@ made it into the cluster, i.e. the `kind load` step got skipped.
 pytest -q
 ```
 
-37 tests, all passing. They cover the predict endpoints and their edge cases
-(blank text, oversized inputs, batch limits), the metrics output, the
-request-id header, and a couple of failure paths I cared about — for example,
-that an unhandled handler error still shows up as a 500 in the metrics
-instead of disappearing.
+42 tests, all passing. They cover the predict endpoints and their edge cases
+(blank text, oversized inputs, batch limits, explain's `top_k` bounds), the
+metrics output, the request-id header (including malformed ids being
+replaced), and a couple of failure paths I cared about — for example, that
+an unhandled handler error still shows up as a 500 in the metrics instead of
+disappearing.
 
 ## Where to look in the code
 

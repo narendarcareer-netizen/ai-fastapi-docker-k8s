@@ -120,7 +120,9 @@ class SentimentModel:
         sign = 1.0 if idx == 1 else -1.0
         values = features.toarray()[0] * coef * sign
         names = tfidf.get_feature_names_out()
-        order = values.argsort()[::-1][:top_k]
+        # clamp: a negative top_k would slice off the end and return
+        # nearly the whole vocabulary ranking instead of nothing
+        order = values.argsort()[::-1][: max(0, top_k)]
         tokens = [
             {"token": names[i], "contribution": round(float(values[i]), 4)}
             for i in order

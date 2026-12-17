@@ -221,6 +221,25 @@ def test_explain_reports_latency_like_predict(client):
     assert r.json()["latency_ms"] >= 0
 
 
+def test_explain_top_k_limits_tokens(client):
+    payload = {"text": "I love this product, it works perfectly"}
+    r = client.post("/predict/explain?top_k=1", json=payload)
+    assert r.status_code == 200
+    assert len(r.json()["top_tokens"]) == 1
+    r = client.post("/predict/explain?top_k=2", json=payload)
+    assert len(r.json()["top_tokens"]) == 2
+    # default stays at most 5
+    r = client.post("/predict/explain", json=payload)
+    assert 1 <= len(r.json()["top_tokens"]) <= 5
+
+
+def test_explain_rejects_out_of_range_top_k(client):
+    payload = {"text": "I love this product"}
+    assert client.post("/predict/explain?top_k=0", json=payload).status_code == 422
+    assert client.post("/predict/explain?top_k=21", json=payload).status_code == 422
+    assert client.post("/predict/explain?top_k=-1", json=payload).status_code == 422
+
+
 def test_explain_negative_tokens(client):
     r = client.post(
         "/predict/explain",
@@ -230,6 +249,17 @@ def test_explain_negative_tokens(client):
     body = r.json()
     assert body["label"] == "negative"
     assert body["top_tokens"]
+
+
+def test_explain_unknown_words_returns_no_tokens(client):
+    # text with no vocabulary overlap scores off the intercept alone:
+    # the label is a coin flip (~0.5 confidence) and explain has no
+    # tokens to blame. Pin that so it stays honest, not confident.
+    r = client.post("/predict/explain", json={"text": "xyzzy plugh"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["top_tokens"] == []
+    assert 0.49 < body["confidence"] < 0.51
 
 
 def test_model_info(client):
@@ -251,6 +281,22 @@ def test_request_id_header_present(client):
 def test_request_id_echoed_when_provided(client):
     r = client.get("/health", headers={"X-Request-ID": "test-123"})
     assert r.headers["X-Request-ID"] == "test-123"
+
+
+def test_request_id_with_dots_and_underscores_echoed(client):
+    r = client.get("/health", headers={"X-Request-ID": "req_2026.12-17"})
+    assert r.headers["X-Request-ID"] == "req_2026.12-17"
+
+
+def test_malformed_request_id_is_replaced(client):
+    # junk ids must not be echoed into logs/headers — a fresh uuid
+    # (32 hex chars) takes their place
+    for junk in ["has spaces in it", "slash/and?query", "x" * 200]:
+        r = client.get("/health", headers={"X-Request-ID": junk})
+        echoed = r.headers["X-Request-ID"]
+        assert echoed != junk
+        assert len(echoed) == 32
+        int(echoed, 16)  # parses as hex, i.e. a uuid4 hex digest
 
 
 def test_predict_endpoints_echo_model_version_header(client):

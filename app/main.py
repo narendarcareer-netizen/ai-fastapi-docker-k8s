@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from pydantic import BaseModel, Field, field_validator
@@ -18,6 +19,12 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logger = logging.getLogger("inference")
+
+# A client-supplied request id ends up in every log line and back out in a
+# response header, so only echo ids that look like ids. Anything else
+# (very long, spaces, punctuation soup) gets replaced with a fresh uuid
+# rather than polluting the logs.
+_REQUEST_ID_OK = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 model = SentimentModel()
 
@@ -64,6 +71,19 @@ PREDICT_ERRORS = Counter(
 )
 
 
+def _record_prediction(
+    label: str, confidence: float, latency_seconds: float, text: str
+) -> None:
+    # One place for the per-prediction metrics. The three predict
+    # endpoints used to each carry their own copy of this block, and
+    # the copies kept drifting apart (explain missing the latency
+    # histogram, that kind of thing).
+    PREDICT_LATENCY.observe(latency_seconds)
+    PREDICT_TEXT_LENGTH.observe(len(text))
+    PREDICTIONS_TOTAL.labels(label=label).inc()
+    PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     model.load()
@@ -82,7 +102,8 @@ app = FastAPI(
 @app.middleware("http")
 async def request_context(request: Request, call_next):
     """Attach a request id, count the request, and log one line per call."""
-    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+    incoming_id = request.headers.get("X-Request-ID", "")
+    request_id = incoming_id if _REQUEST_ID_OK.match(incoming_id) else uuid.uuid4().hex
     started = time.perf_counter()
     # in-flight depth separates "slow model" from "too many callers"
     INFLIGHT_REQUESTS.inc()
@@ -234,10 +255,7 @@ def predict(req: PredictRequest, response: Response):
     started = time.perf_counter()
     label, confidence = model.predict(req.text)
     latency = time.perf_counter() - started
-    PREDICT_LATENCY.observe(latency)
-    PREDICT_TEXT_LENGTH.observe(len(req.text))
-    PREDICTIONS_TOTAL.labels(label=label).inc()
-    PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
+    _record_prediction(label, confidence, latency, req.text)
     return PredictResponse(
         label=label,
         confidence=round(confidence, 4),
@@ -259,10 +277,7 @@ def predict_batch(req: BatchPredictRequest, response: Response):
         started = time.perf_counter()
         label, confidence = model.predict(text)
         latency = time.perf_counter() - started
-        PREDICT_LATENCY.observe(latency)
-        PREDICT_TEXT_LENGTH.observe(len(text))
-        PREDICTIONS_TOTAL.labels(label=label).inc()
-        PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
+        _record_prediction(label, confidence, latency, text)
         results.append(
             PredictResponse(
                 label=label,
@@ -284,19 +299,20 @@ def predict_batch(req: BatchPredictRequest, response: Response):
 
 
 @app.post("/predict/explain", response_model=ExplainResponse)
-def predict_explain(req: PredictRequest, response: Response):
+def predict_explain(
+    req: PredictRequest,
+    response: Response,
+    top_k: int = Query(5, ge=1, le=20, description="How many top tokens to return"),
+):
     """Like /predict, plus the tokens that drove the decision."""
     if not model.ready:
         PREDICT_ERRORS.labels(endpoint="/predict/explain").inc()
         raise HTTPException(status_code=503, detail="model not loaded")
     response.headers["X-Model-Version"] = MODEL_VERSION
     started = time.perf_counter()
-    label, confidence, tokens = model.explain(req.text)
+    label, confidence, tokens = model.explain(req.text, top_k=top_k)
     latency = time.perf_counter() - started
-    PREDICT_LATENCY.observe(latency)
-    PREDICT_TEXT_LENGTH.observe(len(req.text))
-    PREDICTIONS_TOTAL.labels(label=label).inc()
-    PREDICT_CONFIDENCE.labels(label=label).observe(confidence)
+    _record_prediction(label, confidence, latency, req.text)
     return ExplainResponse(
         label=label,
         confidence=round(confidence, 4),
